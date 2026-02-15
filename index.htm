@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Alien vs Nave-Mãe - Mobile</title>
+<style>
+body { margin:0; overflow:hidden; font-family:sans-serif; color:white; }
+#score { position:absolute; top:10px; left:50%; transform:translateX(-50%); font-size:24px; z-index:10; }
+.touch-button { position:absolute; width:60px; height:60px; background:rgba(255,255,255,0.3); border-radius:50%; z-index:10; touch-action:none; }
+#leftBtn { bottom:20px; left:20px; }
+#rightBtn { bottom:20px; left:100px; }
+#upBtn { bottom:100px; left:60px; }
+#downBtn { bottom:20px; left:60px; }
+#shootBtn { bottom:20px; right:80px; background:rgba(255,255,0,0.5); }
+#specialBtn { bottom:100px; right:80px; background:rgba(0,255,255,0.5); }
+</style>
+</head>
+<body>
+<div id="score">Pontuação: 0 | Vidas: 3</div>
+<canvas id="gameCanvas"></canvas>
+
+<!-- Controles touch -->
+<div id="leftBtn" class="touch-button"></div>
+<div id="rightBtn" class="touch-button"></div>
+<div id="upBtn" class="touch-button"></div>
+<div id="downBtn" class="touch-button"></div>
+<div id="shootBtn" class="touch-button"></div>
+<div id="specialBtn" class="touch-button"></div>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// --- GALAXY BACKGROUND ---
+const stars = [];
+for(let i=0;i<200;i++){ stars.push({x:Math.random()*canvas.width, y:Math.random()*canvas.height, size:Math.random()*2+1, speed:Math.random()*0.5+0.1, alpha:Math.random()}); }
+
+// --- GAME VARIABLES ---
+let score = 0, lives = 3;
+const player = {x:0, y:0, width:50, height:50, color:"#00ffea", glow:0, glowDir:1};
+let bullets = [], enemies = [], particles = [], keys = {}, boss = null;
+let isPaused = false, rgbEffect = false, rgbHue = 0;
+
+// --- SPECIAL ---
+let specialCharge = 0, specialMax = 300, specialActive = false;
+
+// --- TOUCH INPUT ---
+const touchMap = {left:false, right:false, up:false, down:false, shoot:false, special:false};
+function addTouchEvent(id, action){ 
+    const el = document.getElementById(id); 
+    el.addEventListener('touchstart', e=>{ touchMap[action]=true; e.preventDefault(); });
+    el.addEventListener('touchend', e=>{ touchMap[action]=false; e.preventDefault(); });
+}
+
+// Mapear botões
+addTouchEvent("leftBtn","left");
+addTouchEvent("rightBtn","right");
+addTouchEvent("upBtn","up");
+addTouchEvent("downBtn","down");
+addTouchEvent("shootBtn","shoot");
+addTouchEvent("specialBtn","special");
+
+// --- NORMAL INPUT ---
+document.addEventListener("keydown", e => {
+    keys[e.key] = true;
+    if(e.key === " ") touchMap.shoot=true;
+    if(e.key === "Shift") touchMap.special=true;
+});
+document.addEventListener("keyup", e => {
+    keys[e.key] = false;
+    if(e.key === " ") touchMap.shoot=false;
+    if(e.key === "Shift") touchMap.special=false;
+});
+
+// --- PAUSE OVERLAY ---
+const pauseOverlay = document.createElement("div");
+pauseOverlay.style.position = "absolute"; pauseOverlay.style.top = "0"; pauseOverlay.style.left = "0";
+pauseOverlay.style.width = "100%"; pauseOverlay.style.height = "100%";
+pauseOverlay.style.backgroundColor = "rgba(0,0,0,0.7)"; pauseOverlay.style.color = "#00ffea";
+pauseOverlay.style.display = "flex"; pauseOverlay.style.justifyContent = "center"; pauseOverlay.style.alignItems = "center";
+pauseOverlay.style.fontSize = "72px"; pauseOverlay.innerText = "PAUSADO"; pauseOverlay.style.display="none";
+document.body.appendChild(pauseOverlay);
+
+// --- FUNCTIONS ---
+function shoot(){ bullets.push({x:player.x+player.width/2-3, y:player.y, width:6, height:12, color:"yellow"}); createParticles(player.x+player.width/2, player.y, 5, "cyan"); }
+function createParticles(x, y, count, color){ for(let i=0;i<count;i++){ particles.push({x:x, y:y, dx:(Math.random()-0.5)*4, dy:(Math.random()-0.5)*4, life:30+Math.random()*30, color:color}); } }
+function createEnemies(count=5){ enemies=[]; for(let i=0;i<count;i++){ enemies.push({x:Math.random()*(canvas.width-50),y:Math.random()*-200,width:50,height:50,color:"#ff00ff",speed:0.5+Math.random()}); } }
+createEnemies();
+
+function spawnBoss(){
+    if(boss && boss.isAlive) return;
+    let level = Math.floor(score/1000);
+    let w = 250, h = 100, livesBoss = 50 + level*20;
+    boss = {x:canvas.width/2 - w/2, y:50, width:w, height:h, color:"#aa0000", lives:livesBoss, isAlive:true, speed:1.5, dir:1, bullets:[], fireCooldown:0, fireRate:100};
+}
+
+function triggerRGB(){ rgbEffect = true; rgbHue=0; setTimeout(()=>{ rgbEffect=false; player.color="#00ffea"; specialActive=false; },2000); }
+function updateScoreLives(){ document.getElementById("score").textContent=`Pontuação: ${score} | Vidas: ${lives}`; }
+
+function bossShoot(){
+    if(!boss || !boss.isAlive) return;
+    if(boss.fireCooldown>0){ boss.fireCooldown--; return; }
+    let dx = (player.x+player.width/2)-(boss.x+boss.width/2);
+    let dy = (player.y+player.height/2)-(boss.y+boss.height);
+    let mag = Math.sqrt(dx*dx+dy*dy); dx/=mag; dy/=mag;
+    boss.bullets.push({x:boss.x+boss.width/2-5, y:boss.y+boss.height, width:8, height:14, color:"orange", dx:dx*3, dy:dy*3});
+    boss.fireCooldown = boss.fireRate;
+}
+
+// --- MAIN LOOP ---
+function update(){
+    if(lives <=0){ alert("Fim de jogo! Pontuação: "+score); location.reload(); return; }
+    if(!isPaused){
+        // MOVE STARS
+        stars.forEach(s=>{ s.y += s.speed; if(s.y>canvas.height){ s.y=0; s.x=Math.random()*canvas.width; } });
+        
+        // PLAYER MOVEMENT
+        player.glow += player.glowDir*0.5; if(player.glow>10||player.glow<0) player.glowDir*=-1;
+        if(keys["ArrowLeft"] || touchMap.left) player.x -=7; if(player.x<0) player.x=0;
+        if(keys["ArrowRight"] || touchMap.right) player.x +=7; if(player.x>canvas.width-player.width) player.x=canvas.width-player.width;
+        if(keys["ArrowUp"] || touchMap.up) player.y -=7; if(player.y<0) player.y=0;
+        if(keys["ArrowDown"] || touchMap.down) player.y +=7; if(player.y>canvas.height-player.height) player.y=canvas.height-player.height;
+
+        // SPECIAL
+        if(!specialActive){ specialCharge += 3; if(specialCharge > specialMax) specialCharge = specialMax; }
+        if(touchMap.special && specialCharge===specialMax && !specialActive){
+            specialActive=true; specialCharge=0;
+            let damage = Math.min(20, Math.floor(score/100));
+            score += damage; updateScoreLives();
+            rgbEffect=true;
+            enemies.forEach(e=>{ createParticles(e.x+e.width/2,e.y+e.height/2,15,"magenta"); score+=damage; e.y=-50; e.x=Math.random()*(canvas.width-e.width); });
+            if(boss && boss.isAlive){ boss.lives -= damage; createParticles(boss.x+boss.width/2,boss.y+boss.height/2,30,"red"); if(boss.lives<=0){ boss.isAlive=false; triggerRGB(); score+=damage; updateScoreLives(); } }
+            setTimeout(()=>{ rgbEffect=false; specialActive=false; player.color="#00ffea"; },2000);
+        }
+
+        if(touchMap.shoot) shoot();
+
+        // PLAYER BULLETS
+        bullets.forEach((b,i)=>{ b.y -= 7; if(b.y<0) bullets.splice(i,1); });
+
+        // SPAWN BOSS
+        if(score>=1000 && (!boss || !boss.isAlive)) spawnBoss();
+
+        // ENEMIES
+        enemies.forEach(e=>{
+            e.y += e.speed;
+            if(e.x<player.x+player.width && e.x+e.width>player.x && e.y<player.y+player.height && e.y+e.height>player.y){
+                lives--; e.y=-50; e.x=Math.random()*(canvas.width-e.width); updateScoreLives();
+            }
+        });
+
+        bullets.forEach((b,bi)=>{
+            enemies.forEach((e,ei)=>{
+                if(b.x<e.x+e.width && b.x+b.width>e.x && b.y<e.y+e.height && b.y+b.height>e.y){
+                    score+=10; updateScoreLives(); createParticles(e.x+e.width/2,e.y+e.height/2,20,"magenta");
+                    e.y=-50; e.x=Math.random()*(canvas.width-e.width); bullets.splice(bi,1);
+                }
+            });
+        });
+
+        // BOSS
+        if(boss && boss.isAlive){
+            boss.x += boss.speed*boss.dir;
+            if(boss.x<=0 || boss.x+boss.width>=canvas.width) boss.dir*=-1;
+            bossShoot();
+
+            bullets.forEach((b,bi)=>{
+                if(b.x<boss.x+boss.width && b.x+b.width>boss.x && b.y<boss.y+boss.height && b.y+b.height>boss.y){
+                    bullets.splice(bi,1); boss.lives--; createParticles(boss.x+boss.width/2,boss.y+boss.height/2,20,"magenta");
+                    if(boss.lives<=0){ boss.isAlive=false; score+=10; triggerRGB(); updateScoreLives(); }
+                }
+            });
+
+            boss.bullets.forEach((b,bi)=>{
+                b.x += b.dx; b.y += b.dy;
+                if(b.y>canvas.height || b.x<0 || b.x>canvas.width) boss.bullets.splice(bi,1);
+                if(b.x<player.x+player.width && b.x+b.width>player.x && b.y<player.y+player.height && b.y+b.height>player.y){
+                    lives--; updateScoreLives(); boss.bullets.splice(bi,1);
+                }
+            });
+        }
+
+        // PARTICLES
+        particles.forEach((p,i)=>{ p.x += p.dx; p.y += p.dy; p.life--; if(p.life<=0) particles.splice(i,1); });
+    }
+
+    draw(); requestAnimationFrame(update);
+}
+
+// --- DRAW ---
+function draw(){
+    // GALAXY BACKGROUND
+    ctx.fillStyle="black"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    stars.forEach(s=>{ ctx.fillStyle = `rgba(255,255,255,${s.alpha})`; ctx.fillRect(s.x, s.y, s.size, s.size); });
+
+    // PLAYER
+    ctx.save(); ctx.translate(player.x+player.width/2,player.y+player.height/2);
+    ctx.rotate(Math.sin(Date.now()/200)*0.1); ctx.shadowBlur=player.glow; ctx.shadowColor=player.color;
+    if(rgbEffect){ player.color=`hsl(${rgbHue},100%,50%)`; rgbHue=(rgbHue+5)%360; }
+    ctx.fillStyle=player.color; ctx.beginPath(); ctx.arc(0,0,player.width/2,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle="#ff00ff"; ctx.beginPath(); ctx.arc(-8,-5,5,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(8,-5,5,0,Math.PI*2); ctx.fill(); ctx.restore(); ctx.shadowBlur=0;
+
+    // BULLETS
+    bullets.forEach(b=>{ ctx.fillStyle=b.color; ctx.fillRect(b.x,b.y,b.width,b.height); });
+
+    // ENEMIES
+    enemies.forEach(e=>{
+        ctx.save(); ctx.translate(e.x+e.width/2,e.y+e.height/2); ctx.rotate(Math.sin(Date.now()/300+e.x)*0.2);
+        ctx.fillStyle=e.color; ctx.beginPath(); ctx.moveTo(0,-e.height/2); ctx.lineTo(-e.width/2,e.height/2);
+        ctx.lineTo(e.width/2,e.height/2); ctx.closePath(); ctx.fill(); ctx.restore();
+    });
+
+    // BOSS NAVE-MÃE
+    if(boss && boss.isAlive){
+        ctx.fillStyle=boss.color; ctx.fillRect(boss.x,boss.y,boss.width,boss.height);
+        ctx.fillStyle="#ffaa00"; ctx.fillRect(boss.x+boss.width/2-20,boss.y+10,40,20);
+        ctx.fillStyle="#ff4444"; ctx.fillRect(boss.x-20,boss.y+boss.height/4,20,boss.height/2);
+        ctx.fillRect(boss.x+boss.width,boss.y+boss.height/4,20,boss.height/2);
+        ctx.fillStyle="orange"; ctx.fillRect(boss.x+boss.width/2-15,boss.y+boss.height,30,10);
+        ctx.fillStyle="gray"; ctx.fillRect(boss.x,boss.y-10,boss.width,6);
+        ctx.fillStyle="lime"; ctx.fillRect(boss.x,boss.y-10,boss.width*(boss.lives/(50+Math.floor(score/1000)*20)),6);
+        boss.bullets.forEach(b=>{ ctx.fillStyle=b.color; ctx.fillRect(b.x,b.y,b.width,b.height); });
+    }
+
+    // PARTICLES
+    particles.forEach((p)=>{ ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,2,2); });
+
+    // SPECIAL BAR
+    ctx.fillStyle="gray"; ctx.fillRect(10,canvas.height-20,200,10);
+    ctx.fillStyle="cyan"; ctx.fillRect(10,canvas.height-20,200*(specialCharge/specialMax),10);
+    ctx.strokeStyle="white"; ctx.strokeRect(10,canvas.height-20,200,10);
+}
+
+// --- START ---
+player.x = canvas.width/2 - player.width/2;
+player.y = canvas.height - player.height - 30;
+update();
+</script>
+</body>
+</html>
